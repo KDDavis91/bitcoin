@@ -97,7 +97,7 @@ BOOST_AUTO_TEST_CASE(pq_script_assets)
         const bool own{Verify(spend, mtx, prevouts, idx, test_flags, cache, err)};
         BOOST_CHECK_MESSAGE(own == success, comment);
         if (!success) {
-            BOOST_CHECK_MESSAGE(ScriptErrorString(err).find(test["error"].get_str()) != std::string::npos,
+            BOOST_CHECK_MESSAGE(ScriptErrorString(err) == test["error"].get_str(),
                                 comment + ": " + ScriptErrorString(err));
             // "requires" names every deployment whose rules make the spend fail: without the
             // others it fails the same way, so an implementation of only those can check it.
@@ -105,7 +105,7 @@ BOOST_AUTO_TEST_CASE(pq_script_assets)
             for (const UniValue& name : test["requires"].getValues()) required |= ParseScriptFlags(name.get_str());
             const script_verify_flags deployments{SCRIPT_VERIFY_P2MR | SCRIPT_VERIFY_CHECKSHRINCS};
             BOOST_CHECK_MESSAGE(!Verify(spend, mtx, prevouts, idx, test_flags & ~(deployments & ~required), cache, err), comment + " (only required deployments)");
-            BOOST_CHECK_MESSAGE(ScriptErrorString(err).find(test["error"].get_str()) != std::string::npos,
+            BOOST_CHECK_MESSAGE(ScriptErrorString(err) == test["error"].get_str(),
                                 comment + " (only required deployments): " + ScriptErrorString(err));
         }
         for (const script_verify_flags varied : combinations) {

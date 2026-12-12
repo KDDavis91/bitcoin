@@ -111,7 +111,7 @@ class P2MRTest(BitcoinTestFramework):
         self.setup_clean_chain = True
 
     def block_submit(self, txs, err, msg):
-        """err None: the block must be accepted; else rejected with err in the reason."""
+        """err None: the block must be accepted; else rejected with exactly the script error err."""
         node = self.nodes[0]
         tip = node.getbestblockhash()
         height = node.getblockcount() + 1
@@ -123,7 +123,7 @@ class P2MRTest(BitcoinTestFramework):
             assert_equal(res, None)
             assert_equal(node.getbestblockhash(), block.hash_hex)
         else:
-            assert res is not None and err in res, f"{msg}: expected '{err}', got {res}"
+            assert res is not None and f"({err})" in res, f"{msg}: expected '({err})', got {res}"
             assert_equal(node.getbestblockhash(), tip)
         self.log.info(f"  {'accepted' if err is None else 'rejected'}: {msg}")
 
