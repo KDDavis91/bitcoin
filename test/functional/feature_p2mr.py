@@ -49,7 +49,7 @@ from test_framework.script import (
     TaprootSignatureHash,
     taproot_tree_helper,
 )
-from test_framework.script_assets import AssetDump, FLAGS_ALL
+from test_framework.script_assets import AssetDump, FLAGS_ALL, flags_without
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal
 from test_framework.wallet import MiniWallet
@@ -66,6 +66,7 @@ ERR_EVAL_FALSE = "Script evaluated without error but finished with a false/empty
 ERR_PUSH_SIZE = "Push value size limit exceeded"
 ERR_STACK_SIZE = "Stack size limit exceeded"
 ERR_CLEANSTACK = "Stack size must be exactly one after execution"
+ERR_WITNESS_EMPTY = "Witness program was passed an empty witness"
 
 # The deployments, besides P2MR, whose rules a leaf's spends use.
 REQUIRES = {
@@ -232,23 +233,29 @@ class P2MRTest(BitcoinTestFramework):
         self.attempt(utxos, deep, "deep", schnorr(deep, "deep"), ERR_CONTROL_SIZE, "a Merkle path of 129 nodes",
                      control=deep.control("deep") + bytes(32))
 
-        self.log.info("Witness stacks too small for a script path")
-        utxos = self.fund(tree, 2)
-        for stack, msg in (([tree.control("future")], "one element"),
-                           ([tree.control("future"), bytes([ANNEX_TAG])], "two elements, the last an annex")):
+        self.log.info("Witness stacks too small for a script path, and an empty control block")
+        utxos = self.fund(tree, 4)
+        for stack, err, msg in (([], ERR_WITNESS_EMPTY, "no elements"),
+                                ([tree.control("future")], ERR_MISMATCH, "one element"),
+                                ([tree.control("future"), bytes([ANNEX_TAG])], ERR_MISMATCH, "two elements, the last an annex"),
+                                ([bytes(tree.leaves["future"][1]), b""], ERR_CONTROL_SIZE, "an empty control block")):
             tx, spent = self.spend(next(utxos))
             tx.wit.vtxinwit = [CTxInWitness()]
             tx.wit.vtxinwit[0].scriptWitness.stack = stack
-            self.dump.add(tx, spent, 0, FLAGS_ALL, f"p2mr/short: {msg}", ERR_MISMATCH, ["P2MR"])
-            self.block_submit([tx], ERR_MISMATCH, msg)
+            self.dump.add(tx, spent, 0, FLAGS_ALL, f"p2mr/short: {msg}", err, ["P2MR"])
+            self.block_submit([tx], err, msg)
 
         self.log.info("Relay: P2MR spends are standard only where P2MR is active")
-        utxos = self.fund(tree, 4)
+        decoded = self.nodes[0].decodescript(tree.spk.hex())
+        assert_equal(decoded["type"], "witness_v2_p2mr")
+        assert "p2sh" not in decoded and "segwit" not in decoded, decoded
+        utxos = self.fund(tree, 6)
 
-        def leaf_spend(name, make_stack):
+        def leaf_spend(name, make_stack, annex=None):
             tx, spent = self.spend(next(utxos))
             tx.wit.vtxinwit = [CTxInWitness()]
-            tx.wit.vtxinwit[0].scriptWitness.stack = make_stack(tx, spent) + [bytes(tree.leaves[name][1]), tree.control(name)]
+            tx.wit.vtxinwit[0].scriptWitness.stack = (make_stack(tx, spent) + [bytes(tree.leaves[name][1]), tree.control(name)] +
+                                                      ([annex] if annex is not None else []))
             return tx.serialize().hex()
 
         def secp_spend():
@@ -258,10 +265,22 @@ class P2MRTest(BitcoinTestFramework):
         self.log.info("Relay: P2MR has Taproot's tapscript stack item limit of 80 bytes")
         res = self.nodes[0].testmempoolaccept([leaf_spend("drop", lambda tx, sp: schnorr(tree, "drop")(tx, sp) + [b"\x01" * 81])])[0]
         assert_equal(res["reject-reason"], "bad-witness-nonstandard")
+        self.log.info("Relay: an annex, and a leaf version other than 0xc0, are non-standard")
+        annex = bytes([ANNEX_TAG])
+        res = self.nodes[0].testmempoolaccept([leaf_spend("secp", schnorr(tree, "secp", annex), annex=annex)])[0]
+        assert_equal(res["reject-reason"], "bad-witness-nonstandard")
+        res = self.nodes[0].testmempoolaccept([leaf_spend("future", lambda tx, sp: [])])[0]
+        assert not res["allowed"] and "Taproot version reserved for soft-fork upgrades" in res["reject-reason"], res
         self.restart_node(0, extra_args=["-testactivationheight=p2mr@100000"])
         assert_equal(self.nodes[0].getdeploymentinfo()["deployments"]["p2mr"], {"type": "buried", "active": False, "height": 100000})
         res = self.nodes[0].testmempoolaccept([secp_spend()])[0]
         assert not res["allowed"] and "Witness version reserved for soft-fork upgrades" in res["reject-reason"], res
+        self.log.info("Before activation a P2MR spend is not checked: a block takes an invalid signature")
+        tx, spent = self.spend(next(utxos))
+        tx.wit.vtxinwit = [CTxInWitness()]
+        tx.wit.vtxinwit[0].scriptWitness.stack = [b"\x01" * 64, bytes(tree.leaves["secp"][1]), tree.control("secp")]
+        self.dump.add(tx, spent, 0, flags_without("P2MR", "CHECKSHRINCS"), "p2mr/inactive: invalid signature", None, ["P2MR"])
+        self.block_submit([tx], None, "invalid signature before activation")
         self.dump.write()
 
     def shrincs_keys(self):
