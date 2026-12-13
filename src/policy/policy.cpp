@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <optional>
 #include <ranges>
 #include <span>
 #include <vector>
@@ -266,11 +267,11 @@ TxValidationState ValidateInputsStandardness(const CTransaction& tx, const CCoin
 
 static_assert(MAX_STANDARD_CHECKSHRINCS_STACK_ITEM_SIZE == shrincs::SIGNATURE_SIZE_MAX + 1);
 
-/** The limit on the stack items of a spend through a leaf of version 0xc0 (BIP 342 tapscript), of
- *  Taproot or P2MR: MAX_STANDARD_TAPSCRIPT_STACK_ITEM_SIZE, or, if the script contains
- *  OP_CHECKSHRINCS*, MAX_STANDARD_CHECKSHRINCS_STACK_ITEM_SIZE. Before bip-checkshrincs is active
- *  the opcodes are OP_SUCCESSx, which the script checks refuse as non-standard. */
-static unsigned int TapscriptStackItemLimit(std::span<const unsigned char> script_bytes)
+/** Whether a leaf script of version 0xc0 (BIP 342 tapscript), of Taproot or P2MR, contains
+ *  OP_CHECKSHRINCS*, so that its stack items may have up to MAX_STANDARD_CHECKSHRINCS_STACK_ITEM_SIZE
+ *  bytes rather than MAX_STANDARD_TAPSCRIPT_STACK_ITEM_SIZE. Before bip-checkshrincs is active the
+ *  opcodes are OP_SUCCESSx, which the script checks refuse as non-standard. */
+static bool ContainsCheckShrincs(std::span<const unsigned char> script_bytes)
 {
     const CScript script(script_bytes.begin(), script_bytes.end());
     CScript::const_iterator pc{script.begin()};
@@ -278,10 +279,10 @@ static unsigned int TapscriptStackItemLimit(std::span<const unsigned char> scrip
     while (pc < script.end()) {
         if (!script.GetOp(pc, opcode)) break;
         if (opcode == OP_CHECKSHRINCS || opcode == OP_CHECKSHRINCSVERIFY || opcode == OP_CHECKSHRINCSADD) {
-            return MAX_STANDARD_CHECKSHRINCS_STACK_ITEM_SIZE;
+            return true;
         }
     }
-    return MAX_STANDARD_TAPSCRIPT_STACK_ITEM_SIZE;
+    return false;
 }
 
 bool IsWitnessStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs)
@@ -363,10 +364,14 @@ bool IsWitnessStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs)
                 if (control_block.empty()) return false; // Empty control block is invalid
                 if ((control_block[0] & TAPROOT_LEAF_MASK) == TAPROOT_LEAF_TAPSCRIPT) {
                     // Leaf version 0xc0 (aka Tapscript, see BIP 342)
-                    // Ignore the script and control block.
-                    const unsigned int limit{TapscriptStackItemLimit(stack[stack.size() - 2])};
+                    // Ignore the script and control block. The script is scanned for OP_CHECKSHRINCS*
+                    // only when an item is larger than MAX_STANDARD_TAPSCRIPT_STACK_ITEM_SIZE.
+                    std::optional<bool> checkshrincs;
                     for (const auto item : stack | std::views::take(stack.size() - 2)) {
-                        if (item.size() > limit) return false;
+                        if (item.size() <= MAX_STANDARD_TAPSCRIPT_STACK_ITEM_SIZE) continue;
+                        if (item.size() > MAX_STANDARD_CHECKSHRINCS_STACK_ITEM_SIZE) return false;
+                        if (!checkshrincs) checkshrincs = ContainsCheckShrincs(stack[stack.size() - 2]);
+                        if (!*checkshrincs) return false;
                     }
                 }
             } else if (stack.size() == 1) {
