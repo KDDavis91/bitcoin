@@ -15,7 +15,9 @@ OP_CHECKSIG*, such a check costs no validation weight.
 
 In a tapscript that contains one of the opcodes, witness elements and pushes
 may be up to 6000 bytes instead of 520, and every opcode treats them as any
-other element. Spends go in blocks: relay policy does not concern this test.
+other element. Spends go in blocks. Relay policy takes witness items of up
+to 5778 bytes, the largest SHRINCS signature with its hash type, in a
+tapscript that contains one of the opcodes, and 80 bytes in any other.
 """
 
 import hashlib
@@ -55,6 +57,7 @@ from test_framework.script import (
     OP_CHECKSHRINCSADD,
     OP_CHECKSHRINCSVERIFY,
     OP_CHECKSIGVERIFY,
+    OP_CODESEPARATOR,
     OP_DROP,
     OP_DUP,
     OP_ENDIF,
@@ -81,6 +84,7 @@ from test_framework.script import (
     taproot_construct,
 )
 from test_framework.script_assets import AssetDump, FLAGS_ALL, flags_without
+from test_framework.script_util import script_to_p2wsh_script
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal
 from test_framework.wallet import MiniWallet
@@ -96,6 +100,10 @@ ERR_SIG_SIZE = "Invalid SHRINCS signature size"
 ERR_HASHTYPE = "Invalid SHRINCS signature hash type"
 ERR_SIG = "Invalid SHRINCS signature"
 ERR_VERIFY = "Script failed an OP_CHECKSHRINCSVERIFY operation"
+ERR_STACK = "Operation not valid with the current stack size"
+ERR_SCRIPTNUM = "Script number overflowed or is non-minimally encoded"
+ERR_BAD_OPCODE = "Opcode missing or not understood"
+ERR_MINIMALDATA = "Data push larger than necessary"
 ERR_PUSH_SIZE = "Push value size limit exceeded"
 ERR_WEIGHT = "Too much signature validation relative to witness weight"
 ERR_EVAL_FALSE = "Script evaluated without error but finished with a false/empty top stack element"
@@ -167,9 +175,9 @@ class CheckShrincsTest(BitcoinTestFramework):
         info = self.tap.leaves[leaf]
         return bytes([info.version + self.tap.negflag]) + self.tap.internal_pubkey + info.merklebranch
 
-    def sighash(self, tx, spent, leaf, hash_type=0, key_version=KEY_VERSION):
+    def sighash(self, tx, spent, leaf, hash_type=0, key_version=KEY_VERSION, codesep=0xffffffff):
         return TaprootSignatureHash(tx, spent, hash_type, 0, scriptpath=True, leaf_script=self.tap.leaves[leaf].script,
-                                    codeseparator_pos=0xffffffff, key_version=key_version)
+                                    codeseparator_pos=codesep, key_version=key_version)
 
     def attempt(self, leaf, make_stack, err, msg, *, relay_error=None):
         tx, spent = self.spend()
@@ -194,6 +202,38 @@ class CheckShrincsTest(BitcoinTestFramework):
             tx.wit.vtxinwit[i].scriptWitness.stack = make(tx, spent) + [bytes(self.tap.leaves[leaf].script), self.control(leaf)]
         self.dump.add(tx, spent, 1, self.flags, f"checkshrincs/{leaf}: {msg}", err, ["CHECKSHRINCS"])
         self.block_submit([tx], err, msg)
+
+    def relay(self, leaf, make_stack, allowed, msg, reason="bad-witness-nonstandard"):
+        """Relay policy: testmempoolaccept takes the spend of leaf, or rejects it for reason."""
+        tx, spent = self.spend()
+        tx.wit.vtxinwit = [CTxInWitness()]
+        tx.wit.vtxinwit[0].scriptWitness.stack = make_stack(tx, spent) + [bytes(self.tap.leaves[leaf].script), self.control(leaf)]
+        res = self.nodes[0].testmempoolaccept([tx.serialize().hex()])[0]
+        if allowed:
+            assert res["allowed"], f"{msg}: {res}"
+        else:
+            assert not res["allowed"] and reason in res["reject-reason"], f"{msg}: {res}"
+        self.log.info(f"  {'relayed' if allowed else 'not relayed'}: {msg}")
+
+    def segwit_v0(self):
+        """In a P2WSH script, OP_CHECKSHRINCS* executed is a bad opcode, and unexecuted is skipped."""
+        node = self.nodes[0]
+        cases = [(CScript([OP_1, OP_1, OP_CHECKSHRINCS]), ERR_BAD_OPCODE, "executed: a bad opcode"),
+                 (CScript([OP_0, OP_IF, OP_CHECKSHRINCS, OP_ENDIF, OP_1]), None, "in an unexecuted branch: skipped")]
+        outpoints = []
+        for script, _, _ in cases:
+            res = self.wallet.send_to(from_node=node, scriptPubKey=script_to_p2wsh_script(script), amount=AMOUNT)
+            outpoints.append(COutPoint(int(res["txid"], 16), res["sent_vout"]))
+        self.generate(node, 1)
+        for (script, err, msg), outpoint in zip(cases, outpoints):
+            tx = CTransaction()
+            tx.vin = [CTxIn(outpoint)]
+            tx.vout = [CTxOut(AMOUNT - FEE, self.wallet.get_output_script())]
+            tx.wit.vtxinwit = [CTxInWitness()]
+            tx.wit.vtxinwit[0].scriptWitness.stack = [bytes(script)]
+            spent = [CTxOut(AMOUNT, script_to_p2wsh_script(script))]
+            self.dump.add(tx, spent, 0, self.flags, f"checkshrincs/wsh: OP_CHECKSHRINCS {msg}", err, [])
+            self.block_submit([tx], err, f"P2WSH, OP_CHECKSHRINCS {msg}")
 
     def budget(self, leaf, stack):
         """50 + the serialized witness of a spend of leaf with stack."""
@@ -276,13 +316,22 @@ class CheckShrincsTest(BitcoinTestFramework):
             ("plain_drop", CScript([OP_DROP, OP_1])),
             ("plain_push", CScript([big, OP_DROP, OP_1])),
             ("success_wins", CScript(P + [CScriptOp(0xbb)])),
+            # OP_CODESEPARATOR, too few stack items, and the number of OP_CHECKSHRINCSADD.
+            ("codesep", CScript([OP_CODESEPARATOR, a.pk, OP_CHECKSHRINCS])),
+            ("under", CScript([OP_CHECKSHRINCS])),
+            ("under_verify", CScript([OP_CHECKSHRINCSVERIFY, OP_1])),
+            ("under_add", CScript([OP_CHECKSHRINCSADD])),
+            ("add_num", CScript([a.pk, OP_CHECKSHRINCSADD])),
+            # The largest push by OP_PUSHDATA4, which is not minimal.
+            ("push4", CScript(bytes(CScript(P)) + bytes([0x4e]) + MAX_ELEMENT.to_bytes(4, "little") + biggest + bytes(CScript([OP_DROP, OP_1])))),
         ]
         self.tap = taproot_construct(compute_xonly_pubkey(generate_privkey())[0], leaves)
-        self.utxos = self.fund(100)
+        self.utxos = self.fund(130)
 
         def sig(key, leaf, hash_type=0, **kwargs):
             key_version = kwargs.pop("key_version", KEY_VERSION)
-            return lambda tx, sp: [key.sign(self.sighash(tx, sp, leaf, hash_type, key_version), **kwargs) +
+            codesep = kwargs.pop("codesep", 0xffffffff)
+            return lambda tx, sp: [key.sign(self.sighash(tx, sp, leaf, hash_type, key_version, codesep), **kwargs) +
                                    (bytes([hash_type]) if hash_type else b"")]
 
         def alter(make, fn):
@@ -308,6 +357,27 @@ class CheckShrincsTest(BitcoinTestFramework):
         self.attempt("single", sig(a, "single", ctx=b""), ERR_SIG, "signature with an empty context")
         self.attempt("single", sig(b, "single"), ERR_SIG, "signature by another key")
         self.attempt("empty_ok", lambda tx, sp: [b""], None, "empty signature: false, no weight")
+
+        self.log.info("Relay: SHRINCS signatures, and the item limit of scripts with and without the opcodes")
+        self.relay("single", sig(a, "single", counter=sf_counter), True, "stateful signature")
+        self.relay("single", sig(a, "single", stateless=True), True, "stateless signature (5777 bytes)")
+        self.relay("single", sig(a, "single", SIGHASH_ALL, stateless=True), True,
+                   "stateless signature with its hash type (5778 bytes)")
+        self.relay("drop", lambda tx, sp: [b"\x07" * 5778], True, "a 5778-byte item in a script with OP_CHECKSHRINCS")
+        self.relay("drop", lambda tx, sp: [b"\x07" * 5779], False, "a 5779-byte item in a script with OP_CHECKSHRINCS")
+        self.relay("plain_drop", lambda tx, sp: [b"\x07" * 80], True, "an 80-byte item in a script without the opcodes")
+        self.relay("plain_drop", lambda tx, sp: [b"\x07" * 81], False, "an 81-byte item in a script without the opcodes")
+
+        self.log.info("OP_CODESEPARATOR: the signature commits to the position of the last one executed")
+        self.attempt("codesep", sig(a, "codesep", codesep=0, counter=sf_counter), None, "signature with codeseparator position 0")
+        self.attempt("codesep", sig(a, "codesep", counter=sf_counter), ERR_SIG, "signature without the codeseparator position")
+
+        self.log.info("Too few stack items, and the number of OP_CHECKSHRINCSADD")
+        self.attempt("under", lambda tx, sp: [b"\x01"], ERR_STACK, "OP_CHECKSHRINCS with one stack item")
+        self.attempt("under_verify", lambda tx, sp: [b"\x01"], ERR_STACK, "OP_CHECKSHRINCSVERIFY with one stack item")
+        self.attempt("under_add", lambda tx, sp: [b"\x01", b"\x01"], ERR_STACK, "OP_CHECKSHRINCSADD with two stack items")
+        self.attempt("add_num", lambda tx, sp: [b"", b"\x01" * 4], None, "OP_CHECKSHRINCSADD, empty signature, a 4-byte number")
+        self.attempt("add_num", lambda tx, sp: [b"", b"\x01" * 5], ERR_SCRIPTNUM, "OP_CHECKSHRINCSADD with a 5-byte number")
 
         self.log.info("Keys of other sizes: as in OP_CHECKSIG*")
         self.attempt("unknown", lambda tx, sp: [b"\x01" * LARGE], None, "49-byte key, an unknown type: any signature passes")
@@ -377,10 +447,16 @@ class CheckShrincsTest(BitcoinTestFramework):
         self.attempt("drop", lambda tx, sp: [too_big], ERR_PUSH_SIZE, f"a {MAX_ELEMENT + 1}-byte witness element")
         self.attempt("push_max", lambda tx, sp: [], None, f"a {MAX_ELEMENT}-byte push")
         self.attempt("push_over", lambda tx, sp: [], ERR_PUSH_SIZE, f"a {MAX_ELEMENT + 1}-byte push")
+        self.relay("push4", lambda tx, sp: [], False, f"a {MAX_ELEMENT}-byte push by OP_PUSHDATA4: not minimal",
+                   reason=ERR_MINIMALDATA)
+        self.attempt("push4", lambda tx, sp: [], None, f"a {MAX_ELEMENT}-byte push by OP_PUSHDATA4")
         self.attempt("final", lambda tx, sp: [big], None, "large element left as the result")
         self.attempt("plain_drop", lambda tx, sp: [big], ERR_PUSH_SIZE, "no OP_CHECKSHRINCS*: the 520-byte limit stays")
         self.attempt("plain_push", lambda tx, sp: [], ERR_PUSH_SIZE, "no OP_CHECKSHRINCS*: the 520-byte push limit stays")
         self.attempt("success_wins", lambda tx, sp: [big, big], None, "an undefined OP_SUCCESSx still succeeds")
+
+        self.log.info("Segwit v0 scripts: the opcodes are undefined there, as before")
+        self.segwit_v0()
 
         self.log.info("Deployment inactive: the opcodes are OP_SUCCESSx")
         # bip-checkshrincs activates with P2MR (BIP 360).

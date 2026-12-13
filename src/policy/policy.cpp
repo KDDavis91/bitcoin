@@ -11,6 +11,7 @@
 #include <consensus/amount.h>
 #include <consensus/consensus.h>
 #include <consensus/validation.h>
+#include <crypto/shrincs.h>
 #include <policy/feerate.h>
 #include <primitives/transaction.h>
 #include <script/interpreter.h>
@@ -22,6 +23,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <ranges>
+#include <span>
 #include <vector>
 
 CAmount GetDustThreshold(const CTxOut& txout, const CFeeRate& dustRelayFeeIn)
@@ -262,6 +264,26 @@ TxValidationState ValidateInputsStandardness(const CTransaction& tx, const CCoin
     return state;
 }
 
+static_assert(MAX_STANDARD_CHECKSHRINCS_STACK_ITEM_SIZE == shrincs::SIGNATURE_SIZE_MAX + 1);
+
+/** The limit on the stack items of a spend through a leaf of version 0xc0 (BIP 342 tapscript), of
+ *  Taproot or P2MR: MAX_STANDARD_TAPSCRIPT_STACK_ITEM_SIZE, or, if the script contains
+ *  OP_CHECKSHRINCS*, MAX_STANDARD_CHECKSHRINCS_STACK_ITEM_SIZE. Before bip-checkshrincs is active
+ *  the opcodes are OP_SUCCESSx, which the script checks refuse as non-standard. */
+static unsigned int TapscriptStackItemLimit(std::span<const unsigned char> script_bytes)
+{
+    const CScript script(script_bytes.begin(), script_bytes.end());
+    CScript::const_iterator pc{script.begin()};
+    opcodetype opcode;
+    while (pc < script.end()) {
+        if (!script.GetOp(pc, opcode)) break;
+        if (opcode == OP_CHECKSHRINCS || opcode == OP_CHECKSHRINCSVERIFY || opcode == OP_CHECKSHRINCSADD) {
+            return MAX_STANDARD_CHECKSHRINCS_STACK_ITEM_SIZE;
+        }
+    }
+    return MAX_STANDARD_TAPSCRIPT_STACK_ITEM_SIZE;
+}
+
 bool IsWitnessStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs)
 {
     if (tx.IsCoinBase())
@@ -320,6 +342,7 @@ bool IsWitnessStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs)
 
         // Check policy limits for Taproot and P2MR spends:
         // - MAX_STANDARD_TAPSCRIPT_STACK_ITEM_SIZE limit for stack item size
+        //   (MAX_STANDARD_CHECKSHRINCS_STACK_ITEM_SIZE if the script contains OP_CHECKSHRINCS*)
         // - No annexes
         // A P2MR spend is a Taproot script path spend without a key path (see BIP 360), so the same limits apply.
         const bool taproot{witnessversion == 1 && witnessprogram.size() == WITNESS_V1_TAPROOT_SIZE && !p2sh};
@@ -341,8 +364,9 @@ bool IsWitnessStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs)
                 if ((control_block[0] & TAPROOT_LEAF_MASK) == TAPROOT_LEAF_TAPSCRIPT) {
                     // Leaf version 0xc0 (aka Tapscript, see BIP 342)
                     // Ignore the script and control block.
+                    const unsigned int limit{TapscriptStackItemLimit(stack[stack.size() - 2])};
                     for (const auto item : stack | std::views::take(stack.size() - 2)) {
-                        if (item.size() > MAX_STANDARD_TAPSCRIPT_STACK_ITEM_SIZE) return false;
+                        if (item.size() > limit) return false;
                     }
                 }
             } else if (stack.size() == 1) {
