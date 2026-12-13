@@ -285,7 +285,7 @@ class CheckShrincsTest(BitcoinTestFramework):
             ("mix_stateful", mix_stateful),
             ("mix_stateless", mix_stateless),
             ("unknown_false", CScript([unknown, OP_CHECKSHRINCS, OP_NOT])),
-            # Witness items of at most 80 bytes, so relay policy reaches the key.
+            # Six 80-byte items are dropped, then relay refuses the unknown key as discouraged.
             ("unknown_relay", CScript([OP_2DROP, OP_2DROP, OP_2DROP, unknown, OP_CHECKSHRINCS])),
             ("unknownadd", CScript([OP_0, unknown, OP_CHECKSHRINCSADD, OP_1, OP_NUMEQUAL])),
             ("xonly", CScript([xpk, OP_CHECKSHRINCS])),
@@ -314,6 +314,10 @@ class CheckShrincsTest(BitcoinTestFramework):
             ("push_max", CScript(P + [biggest, OP_SIZE, MAX_ELEMENT, OP_EQUALVERIFY, OP_DROP, OP_1])),
             ("push_over", CScript(P + [too_big, OP_DROP, OP_1])),
             ("plain_drop", CScript([OP_DROP, OP_1])),
+            # Relay: each opcode raises the item limit, even unexecuted; the byte 0xd2 pushed as data does not.
+            ("drop_verify", CScript([OP_DROP, OP_0, OP_IF, OP_CHECKSHRINCSVERIFY, OP_ENDIF, OP_1])),
+            ("drop_add", CScript([OP_DROP, OP_0, OP_IF, OP_CHECKSHRINCSADD, OP_ENDIF, OP_1])),
+            ("drop_data", CScript([OP_DROP, bytes([OP_CHECKSHRINCS]), OP_DROP, OP_1])),
             ("plain_push", CScript([big, OP_DROP, OP_1])),
             ("success_wins", CScript(P + [CScriptOp(0xbb)])),
             # OP_CODESEPARATOR, too few stack items, and the number of OP_CHECKSHRINCSADD.
@@ -326,7 +330,7 @@ class CheckShrincsTest(BitcoinTestFramework):
             ("push4", CScript(bytes(CScript(P)) + bytes([0x4e]) + MAX_ELEMENT.to_bytes(4, "little") + biggest + bytes(CScript([OP_DROP, OP_1])))),
         ]
         self.tap = taproot_construct(compute_xonly_pubkey(generate_privkey())[0], leaves)
-        self.utxos = self.fund(130)
+        self.utxos = self.fund(140)
 
         def sig(key, leaf, hash_type=0, **kwargs):
             key_version = kwargs.pop("key_version", KEY_VERSION)
@@ -367,6 +371,9 @@ class CheckShrincsTest(BitcoinTestFramework):
         self.relay("drop", lambda tx, sp: [b"\x07" * 5779], False, "a 5779-byte item in a script with OP_CHECKSHRINCS")
         self.relay("plain_drop", lambda tx, sp: [b"\x07" * 80], True, "an 80-byte item in a script without the opcodes")
         self.relay("plain_drop", lambda tx, sp: [b"\x07" * 81], False, "an 81-byte item in a script without the opcodes")
+        self.relay("drop_verify", lambda tx, sp: [b"\x07" * 5778], True, "a 5778-byte item, OP_CHECKSHRINCSVERIFY unexecuted")
+        self.relay("drop_add", lambda tx, sp: [b"\x07" * 5778], True, "a 5778-byte item, OP_CHECKSHRINCSADD unexecuted")
+        self.relay("drop_data", lambda tx, sp: [b"\x07" * 81], False, "an 81-byte item, the byte 0xd2 pushed as data")
 
         self.log.info("OP_CODESEPARATOR: the signature commits to the position of the last one executed")
         self.attempt("codesep", sig(a, "codesep", codesep=0, counter=sf_counter), None, "signature with codeseparator position 0")

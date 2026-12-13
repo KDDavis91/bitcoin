@@ -296,7 +296,7 @@ class P2MRTest(BitcoinTestFramework):
         self.log.info("SHRINCS keys run in P2MR leaves")
         tree = Tree([("shrincs", CScript([sh_pk, OP_CHECKSHRINCS])),
                      ("shrincs2", CScript([sh_pk, OP_CHECKSHRINCS, pk, OP_CHECKSIGADD, OP_2, OP_NUMEQUAL]))])
-        utxos = self.fund(tree, 4)
+        utxos = self.fund(tree, 5)
         self.attempt(utxos, tree, "shrincs", shrincs_sig(tree, "shrincs", 0), None, "SHRINCS key, stateful signature")
         self.attempt(utxos, tree, "shrincs", shrincs_sig(tree, "shrincs", None), None, "SHRINCS key, stateless signature (5777 bytes)")
         self.attempt(utxos, tree, "shrincs", lambda tx, sp: [bytes([254]) + b"\x01" * 547], ERR_SHRINCS_SIG, "SHRINCS key, invalid signature")
@@ -304,6 +304,14 @@ class P2MRTest(BitcoinTestFramework):
         def both(tx, sp):
             return [sign_schnorr(sk, self.sighash(tx, sp, tree, "shrincs2"), bytes(32))] + shrincs_sig(tree, "shrincs2", 1)(tx, sp)
         self.attempt(utxos, tree, "shrincs2", both, None, "2-of-2 of SHRINCS and secp256k1 keys")
+
+        self.log.info("Relay: a stateless SHRINCS signature (5777 bytes) in a P2MR leaf")
+        tx, spent = self.spend(next(utxos))
+        tx.wit.vtxinwit = [CTxInWitness()]
+        tx.wit.vtxinwit[0].scriptWitness.stack = (shrincs_sig(tree, "shrincs", None)(tx, spent) +
+                                                  [bytes(tree.leaves["shrincs"][1]), tree.control("shrincs")])
+        res = self.nodes[0].testmempoolaccept([tx.serialize().hex()])[0]
+        assert res["allowed"], res
 
 
 if __name__ == '__main__':
