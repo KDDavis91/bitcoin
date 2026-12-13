@@ -181,6 +181,20 @@ class CheckShrincsTest(BitcoinTestFramework):
             assert not res["allowed"] and relay_error in res["reject-reason"], res
         self.block_submit([tx], err, msg)
 
+    def attempt_unmatched_single(self, leaf, first_stack, make_stack, err, msg):
+        """Spend leaf at inputs 0 and 1 of a transaction with one output, so that a
+        SIGHASH_SINGLE signature at input 1 has no output to sign. Dumps input 1."""
+        (u0, s0), (u1, s1) = next(self.utxos), next(self.utxos)
+        tx = CTransaction()
+        tx.vin = [CTxIn(u0), CTxIn(u1)]
+        tx.vout = [CTxOut(s0.nValue + s1.nValue - FEE, self.wallet.get_output_script())]
+        spent = [s0, s1]
+        tx.wit.vtxinwit = [CTxInWitness(), CTxInWitness()]
+        for i, make in enumerate([first_stack, make_stack]):
+            tx.wit.vtxinwit[i].scriptWitness.stack = make(tx, spent) + [bytes(self.tap.leaves[leaf].script), self.control(leaf)]
+        self.dump.add(tx, spent, 1, self.flags, f"checkshrincs/{leaf}: {msg}", err, ["CHECKSHRINCS"])
+        self.block_submit([tx], err, msg)
+
     def budget(self, leaf, stack):
         """50 + the serialized witness of a spend of leaf with stack."""
         return 50 + len(ser_string_vector(stack + [bytes(self.tap.leaves[leaf].script), self.control(leaf)]))
@@ -278,6 +292,10 @@ class CheckShrincsTest(BitcoinTestFramework):
         self.attempt("single", sig(a, "single"), None, "stateful signature, SIGHASH_DEFAULT")
         self.attempt("single", sig(a, "single", SIGHASH_ALL), None, "explicit SIGHASH_ALL (S + 1 bytes)")
         self.attempt("single", sig(a, "single", SIGHASH_SINGLE), None, "explicit SIGHASH_SINGLE")
+        # A signature of the right size: the message fails, not the signature.
+        self.attempt_unmatched_single("single", sig(a, "single", counter=sf_counter),
+                                      lambda tx, sp: [a.sign(bytes(32), counter=sf_counter) + bytes([SIGHASH_SINGLE])],
+                                      ERR_HASHTYPE, "SIGHASH_SINGLE without an output at its index")
         self.attempt("single", alter(sig(a, "single"), lambda s: s + b"\x00"), ERR_HASHTYPE, "explicit hash type 0x00")
         self.attempt("single", alter(sig(a, "single"), lambda s: s + b"\x04"), ERR_HASHTYPE, "explicit hash type 0x04")
         self.attempt("single", alter(sig(a, "single"), lambda s: s + b"\x01\x01"), ERR_SIG_SIZE, "S + 2 bytes")
