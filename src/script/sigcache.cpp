@@ -6,12 +6,14 @@
 #include <script/sigcache.h>
 
 #include <crypto/sha256.h>
+#include <crypto/shrincs.h>
 #include <pubkey.h>
 #include <random.h>
 #include <script/interpreter.h>
 #include <uint256.h>
 #include <util/log.h>
 
+#include <cassert>
 #include <mutex>
 #include <shared_mutex>
 #include <utility>
@@ -53,7 +55,9 @@ void SignatureCache::ComputeEntrySchnorr(uint256& entry, const uint256& hash, st
 
 void SignatureCache::ComputeEntryShrincs(uint256& entry, const uint256& hash, std::span<const unsigned char> sig, std::span<const unsigned char> pubkey) const
 {
-    // The key is 48 bytes: the signature, of variable length, is last.
+    // The key is 48 bytes, so the signature, of variable length, is last and the entry
+    // encodes the three without ambiguity. Keys of other sizes are never verified.
+    assert(pubkey.size() == shrincs::PUBKEY_SIZE);
     CSHA256 hasher = m_salted_hasher_shrincs;
     hasher.Write(hash.begin(), 32).Write(pubkey.data(), pubkey.size()).Write(sig.data(), sig.size()).Finalize(entry.begin());
 }
