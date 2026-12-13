@@ -259,6 +259,7 @@ class P2MRTest(BitcoinTestFramework):
         res = self.nodes[0].testmempoolaccept([leaf_spend("drop", lambda tx, sp: schnorr(tree, "drop")(tx, sp) + [b"\x01" * 81])])[0]
         assert_equal(res["reject-reason"], "bad-witness-nonstandard")
         self.restart_node(0, extra_args=["-testactivationheight=p2mr@100000"])
+        assert_equal(self.nodes[0].getdeploymentinfo()["deployments"]["p2mr"], {"type": "buried", "active": False, "height": 100000})
         res = self.nodes[0].testmempoolaccept([secp_spend()])[0]
         assert not res["allowed"] and "Witness version reserved for soft-fork upgrades" in res["reject-reason"], res
         self.dump.write()
