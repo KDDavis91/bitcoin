@@ -39,7 +39,8 @@ static_assert(DEFAULT_VALIDATION_CACHE_BYTES == DEFAULT_SIGNATURE_CACHE_BYTES + 
 class SignatureCache
 {
 private:
-    //! Entries are SHA256(nonce || 'E' or 'S' || 31 zero bytes || signature hash || public key || signature):
+    //! Entries are SHA256(nonce || 'E', 'S' or 'H' || 31 zero bytes || signature hash || public key || signature),
+    //! for ECDSA, Schnorr and SHRINCS signatures:
     CSHA256 m_salted_hasher_ecdsa;
     CSHA256 m_salted_hasher_schnorr;
     CSHA256 m_salted_hasher_shrincs;

@@ -369,7 +369,7 @@ class CheckShrincsTest(BitcoinTestFramework):
                             ("3dup", [big, b"\x01", b"\x01"]), ("over", [big, b"\x01"]),
                             ("2over", [big, b"\x01", b"\x01", b"\x01"]), ("pick", [big, b"\x01"]),
                             ("tuck", [b"\x01", big]), ("ifdup", [big])):
-            self.attempt(leaf, lambda tx, sp: stack, None, f"{leaf} with a {LARGE}-byte element")
+            self.attempt(leaf, lambda tx, sp, stack=stack: stack, None, f"{leaf} with a {LARGE}-byte element")
         self.attempt("dup", lambda tx, sp: [biggest], None, f"dup of a {MAX_ELEMENT}-byte element")
 
         self.log.info("Large elements: the limit, the final element, and scripts without the opcodes")

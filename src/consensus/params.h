@@ -112,8 +112,10 @@ struct Params {
      * BIP 16 exception blocks. */
     int SegwitHeight;
     /** Block height at which Pay-to-Merkle-Root outputs (BIP 360) and their script leaf
-     * versions become active. They are not deployed on any network by default: set the
-     * height with -testactivationheight=p2mr@<height>, for example on a custom signet. */
+     * versions become active, with OP_CHECKSHRINCS* and large stack elements in tapscript
+     * (bip-checkshrincs). Regtest activates them at height 1; no other network deploys them
+     * by default. -testactivationheight=p2mr@<height> sets the height, for example on a
+     * custom signet. */
     int P2MRHeight{std::numeric_limits<int>::max()};
     /** Don't warn about unknown BIP 9 activations below this height.
      * This prevents us from warning about the CSV, segwit and taproot activations. */
