@@ -336,11 +336,12 @@ class P2MRTest(BitcoinTestFramework):
         self.attempt(utxos, tree, "p521", p521_sig(tree, "p521"), None, "P-521 key, valid signature")
         self.attempt(utxos, tree, "p521", lambda tx, sp: [b"\x01" * 132], ERR_P521_SIG, "P-521 key, invalid signature")
         self.attempt(utxos, tree, "reuse", p521_sig(tree, "reuse"), ERR_WEIGHT, "four P-521 checks exhaust the budget")
-        self.log.info("Relay: P2MR has Taproot's tapscript stack item limit of 80 bytes, so a P-521 signature is nonstandard")
+        self.log.info("Relay: as in Taproot, a leaf with a P-521 key takes stack items of up to 133 bytes, so a P-521 signature is standard")
         tx, spent = self.spend(next(utxos))
         tx.wit.vtxinwit = [CTxInWitness()]
         tx.wit.vtxinwit[0].scriptWitness.stack = p521_sig(tree, "p521")(tx, spent) + [bytes(tree.leaves["p521"][1]), tree.control("p521")]
-        assert_equal(self.nodes[0].testmempoolaccept([tx.serialize().hex()])[0]["reject-reason"], "bad-witness-nonstandard")
+        res = self.nodes[0].testmempoolaccept([tx.serialize().hex()])[0]
+        assert res["allowed"], res
 
         nofn = [p521_pk, OP_CHECKSIG, pk, OP_CHECKSIGADD, OP_2, OP_NUMEQUAL]
         single = Tree([("p521leaf", CScript(nofn))])

@@ -309,19 +309,32 @@ class P521TapscriptTest(BitcoinTestFramework):
         self.test_relay(case, next(utxos), next(utxos))
 
     def test_relay(self, case, u_empty, u_sig):
-        """Active, relay takes 66-byte keys as keys: an empty signature is
-        standard, and a P-521 signature is over the 80-byte item limit."""
+        """Active, relay takes 66-byte keys as keys. In a leaf with a P-521 key,
+        stack items of up to 133 bytes (a signature with its hash type) are
+        standard; elsewhere the 80-byte item limit stays."""
         node = self.nodes[0]
-        tx, _ = self.spend(case, u_empty)
-        self.set_witness(case, tx, "empty_ok", [b""])
-        res = node.testmempoolaccept([tx.serialize().hex()])[0]
+
+        def relay(utxo, leaf, make_stack):
+            tx, spent = self.spend(case, utxo)
+            self.set_witness(case, tx, leaf, make_stack(tx, spent))
+            return node.testmempoolaccept([tx.serialize().hex()])[0]
+
+        res = relay(u_empty, "empty_ok", lambda tx, sp: [b""])
         assert res["allowed"], res
         self.log.info(f"  relay: {case.name} key with an empty signature is standard")
-        tx, spent = self.spend(case, u_sig)
-        self.set_witness(case, tx, "single", [self.sign(case, tx, spent, "single", 0)])
-        res = node.testmempoolaccept([tx.serialize().hex()])[0]
+        # testmempoolaccept does not spend, so one output serves every attempt below.
+        for ht, size in ((0, 132), (SIGHASH_ALL, 133)):
+            res = relay(u_sig, "single", lambda tx, sp: [self.sign(case, tx, sp, "single", 0, ht)])
+            assert res["allowed"], res
+            self.log.info(f"  relay: {case.name} {size}-byte signature is standard")
+        res = relay(u_sig, "single", lambda tx, sp: [b"\x01" * 134])
         assert_equal(res["reject-reason"], "bad-witness-nonstandard")
-        self.log.info(f"  relay: {case.name} signature is nonstandard by the 80-byte item limit")
+        self.log.info(f"  relay: {case.name} a 134-byte item is over the P-521 item limit")
+        res = relay(u_sig, "nokey", lambda tx, sp: [b"\x01" * 80])
+        assert res["allowed"], res
+        res = relay(u_sig, "nokey", lambda tx, sp: [b"\x01" * 81])
+        assert_equal(res["reject-reason"], "bad-witness-nonstandard")
+        self.log.info(f"  relay: {case.name} a leaf without a P-521 key keeps the 80-byte item limit")
 
     def test_inactive(self, case):
         """Before activation these keys are unknown types: any non-empty

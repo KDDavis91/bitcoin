@@ -60,6 +60,10 @@ inline constexpr unsigned int MAX_STANDARD_TAPSCRIPT_STACK_ITEM_SIZE{80};
  *  OP_CHECKSHRINCS* (bip-checkshrincs): the largest SHRINCS signature, a stateless one, with its
  *  hash type byte (5777 + 1), so that SHRINCS signatures relay. */
 inline constexpr unsigned int MAX_STANDARD_CHECKSHRINCS_STACK_ITEM_SIZE{5778};
+/** The maximum size in bytes of each witness stack item in a standard BIP 342 script that has a
+ *  P-521 key (bip-p521-tapscript): a 66-byte push that an OP_CHECKSIG* takes. A P-521 signature
+ *  with its hash type (132 + 1), so that P-521 signatures relay. */
+inline constexpr unsigned int MAX_STANDARD_P521_STACK_ITEM_SIZE{133};
 /** The maximum size in bytes of a standard witnessScript */
 inline constexpr unsigned int MAX_STANDARD_P2WSH_SCRIPT_SIZE{3600};
 /** The maximum size of a standard ScriptSig */

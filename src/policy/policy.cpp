@@ -267,22 +267,34 @@ TxValidationState ValidateInputsStandardness(const CTransaction& tx, const CCoin
 
 static_assert(MAX_STANDARD_CHECKSHRINCS_STACK_ITEM_SIZE == shrincs::SIGNATURE_SIZE_MAX + 1);
 
-/** Whether a leaf script of version 0xc0 (BIP 342 tapscript), of Taproot or P2MR, contains
- *  OP_CHECKSHRINCS*, so that its stack items may have up to MAX_STANDARD_CHECKSHRINCS_STACK_ITEM_SIZE
- *  bytes rather than MAX_STANDARD_TAPSCRIPT_STACK_ITEM_SIZE. Before bip-checkshrincs is active the
- *  opcodes are OP_SUCCESSx, which the script checks refuse as non-standard. */
-static bool ContainsCheckShrincs(std::span<const unsigned char> script_bytes)
+/** The largest standard stack item of a leaf script of version 0xc0 (BIP 342 tapscript), of
+ *  Taproot or P2MR:
+ *  - MAX_STANDARD_CHECKSHRINCS_STACK_ITEM_SIZE if it contains OP_CHECKSHRINCS*. Before
+ *    bip-checkshrincs is active the opcodes are OP_SUCCESSx, which the script checks refuse as
+ *    non-standard.
+ *  - MAX_STANDARD_P521_STACK_ITEM_SIZE if it has a P-521 key: a 66-byte push directly followed by
+ *    OP_CHECKSIG, OP_CHECKSIGVERIFY or OP_CHECKSIGADD. Before bip-p521-tapscript is active such a
+ *    key is an unknown public key type, which the script checks refuse as non-standard when a
+ *    signature is given for it.
+ *  - MAX_STANDARD_TAPSCRIPT_STACK_ITEM_SIZE otherwise. */
+static size_t TapscriptItemLimit(std::span<const unsigned char> script_bytes)
 {
     const CScript script(script_bytes.begin(), script_bytes.end());
     CScript::const_iterator pc{script.begin()};
     opcodetype opcode;
+    std::vector<unsigned char> push;
+    bool after_p521_key{false}, p521_key{false};
     while (pc < script.end()) {
-        if (!script.GetOp(pc, opcode)) break;
+        if (!script.GetOp(pc, opcode, push)) break;
         if (opcode == OP_CHECKSHRINCS || opcode == OP_CHECKSHRINCSVERIFY || opcode == OP_CHECKSHRINCSADD) {
-            return true;
+            return MAX_STANDARD_CHECKSHRINCS_STACK_ITEM_SIZE;
         }
+        if (after_p521_key && (opcode == OP_CHECKSIG || opcode == OP_CHECKSIGVERIFY || opcode == OP_CHECKSIGADD)) {
+            p521_key = true;
+        }
+        after_p521_key = opcode <= OP_PUSHDATA4 && push.size() == 66;
     }
-    return false;
+    return p521_key ? MAX_STANDARD_P521_STACK_ITEM_SIZE : MAX_STANDARD_TAPSCRIPT_STACK_ITEM_SIZE;
 }
 
 bool IsWitnessStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs)
@@ -343,7 +355,7 @@ bool IsWitnessStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs)
 
         // Check policy limits for Taproot and P2MR spends:
         // - MAX_STANDARD_TAPSCRIPT_STACK_ITEM_SIZE limit for stack item size
-        //   (MAX_STANDARD_CHECKSHRINCS_STACK_ITEM_SIZE if the script contains OP_CHECKSHRINCS*)
+        //   (more if the script contains OP_CHECKSHRINCS* or a P-521 key; see TapscriptItemLimit)
         // - No annexes
         // A P2MR spend is a Taproot script path spend without a key path (see BIP 360), so the same limits apply.
         const bool taproot{witnessversion == 1 && witnessprogram.size() == WITNESS_V1_TAPROOT_SIZE && !p2sh};
@@ -364,14 +376,13 @@ bool IsWitnessStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs)
                 if (control_block.empty()) return false; // Empty control block is invalid
                 if ((control_block[0] & TAPROOT_LEAF_MASK) == TAPROOT_LEAF_TAPSCRIPT) {
                     // Leaf version 0xc0 (aka Tapscript, see BIP 342)
-                    // Ignore the script and control block. The script is scanned for OP_CHECKSHRINCS*
+                    // Ignore the script and control block. The script is scanned for a larger limit
                     // only when an item is larger than MAX_STANDARD_TAPSCRIPT_STACK_ITEM_SIZE.
-                    std::optional<bool> checkshrincs;
+                    std::optional<size_t> limit;
                     for (const auto item : stack | std::views::take(stack.size() - 2)) {
                         if (item.size() <= MAX_STANDARD_TAPSCRIPT_STACK_ITEM_SIZE) continue;
-                        if (item.size() > MAX_STANDARD_CHECKSHRINCS_STACK_ITEM_SIZE) return false;
-                        if (!checkshrincs) checkshrincs = ContainsCheckShrincs(stack[stack.size() - 2]);
-                        if (!*checkshrincs) return false;
+                        if (!limit) limit = TapscriptItemLimit(stack[stack.size() - 2]);
+                        if (item.size() > *limit) return false;
                     }
                 }
             } else if (stack.size() == 1) {
