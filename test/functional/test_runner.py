@@ -104,6 +104,7 @@ BASE_SCRIPTS = [
     # vv Tests less than 5m vv
     'feature_fee_estimation.py',
     'feature_taproot.py',
+    'feature_p521_tapscript.py',
     'feature_p2mr.py',
     'feature_checkshrincs.py',
     'feature_block.py',

@@ -31,6 +31,8 @@ std::string DeploymentName(Consensus::BuriedDeployment dep)
         return "segwit";
     case Consensus::DEPLOYMENT_P2MR:
         return "p2mr";
+    case Consensus::DEPLOYMENT_P521:
+        return "p521";
     } // no default case, so the compiler can warn about missing cases
     return "";
 }
@@ -49,6 +51,8 @@ std::optional<Consensus::BuriedDeployment> GetBuriedDeployment(const std::string
         return Consensus::BuriedDeployment::DEPLOYMENT_CSV;
     } else if (name == "p2mr") {
         return Consensus::BuriedDeployment::DEPLOYMENT_P2MR;
+    } else if (name == "p521") {
+        return Consensus::BuriedDeployment::DEPLOYMENT_P521;
     }
     return std::nullopt;
 }

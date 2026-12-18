@@ -95,6 +95,9 @@ void CChainParams::ApplyDeploymentOptions(const DeploymentOptions& opts)
         case Consensus::BuriedDeployment::DEPLOYMENT_P2MR:
             consensus.P2MRHeight = int{height};
             break;
+        case Consensus::BuriedDeployment::DEPLOYMENT_P521:
+            consensus.P521Height = int{height};
+            break;
         }
     }
 
@@ -603,6 +606,7 @@ public:
         consensus.CSVHeight = 1;    // Always active unless overridden
         consensus.SegwitHeight = 0; // Always active unless overridden
         consensus.P2MRHeight = 1;   // Always active unless overridden
+        consensus.P521Height = 0; // Always active unless overridden
         consensus.MinBIP9WarningHeight = 0;
         consensus.powLimit = uint256{"7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"};
         consensus.nPowTargetTimespan = 24 * 60 * 60; // one day
