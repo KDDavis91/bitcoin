@@ -66,14 +66,14 @@ static int p521_sp_calculate_input_hash_scalar(p521_scalar *input_hash_scalar, c
 }
 
 /** Compute packed66 ECDH shared secret in constant time. */
-static void p521_sp_create_shared_secret(unsigned char *shared_secret66, const p521_ge *public_component, const p521_scalar *secret_component) {
+static void p521_sp_create_shared_secret(const secp521r1_context *ctx, unsigned char *shared_secret66, const p521_ge *public_component, const p521_scalar *secret_component) {
     p521_gej ss_j;
     p521_ge ss;
 
     VERIFY_CHECK(!p521_ge_is_infinity(public_component));
     VERIFY_CHECK(!p521_scalar_is_zero(secret_component));
 
-    p521_ecmult_const(&ss_j, public_component, secret_component);
+    p521_ecmult_const_blinded(&ss_j, public_component, secret_component, &ctx->ecmult_const_blind);
     p521_ge_set_gej(&ss, &ss_j);
 
     /* Constant-time packed66 serialization: bit 7 of byte 0 = y-parity,
@@ -100,13 +100,40 @@ static int p521_sp_create_output_tweak(const secp521r1_context *ctx, p521_scalar
     p521_shake256_v4_finish(&st, hash_ser, 66);
     hash_ser[0] &= 0x01;
 
-    /* Declassify hash_ser (t_k) because it is immediately consumed by
-     * variable-time p521_eckey_pubkey_tweak_add. */
-    secp521r1_declassify(ctx, hash_ser, sizeof(hash_ser));
-
     p521_scalar_set_b66(t_k_scalar, hash_ser, &overflow);
     secp256k1_memclear_explicit(hash_ser, sizeof(hash_ser));
-    return (int)(!p521_scalar_is_zero(t_k_scalar)) & (int)(!overflow);
+    {
+        int valid = (int)(!p521_scalar_is_zero(t_k_scalar)) & (int)(!overflow);
+        secp521r1_declassify(ctx, &valid, sizeof(valid));
+        return valid;
+    }
+}
+
+static int p521_sp_pubkey_tweak_add_ct(const secp521r1_context *ctx, p521_ge *ge, const p521_scalar *tweak) {
+    p521_gej pt;
+    int is_inf;
+
+    if (p521_ecmult_gen_context_is_built(&ctx->ecmult_gen_ctx)) {
+        p521_ecmult_gen(&ctx->ecmult_gen_ctx, &pt, tweak);
+    } else {
+        p521_ecmult_const_blinded(&pt, &p521_ge_const_g, tweak, &ctx->ecmult_const_blind);
+    }
+    p521_gej_add_ge(&pt, &pt, ge);
+    is_inf = p521_gej_is_infinity(&pt);
+    secp521r1_declassify(ctx, &is_inf, sizeof(is_inf));
+    if (is_inf) {
+        p521_gej_clear(&pt);
+        return 0;
+    }
+    p521_ge_set_gej(ge, &pt);
+    p521_gej_clear(&pt);
+    /* Normalize (x, y) canonically mod p = 2^521 - 1 in constant time BEFORE
+     * declassifying P_k = B_spend + t_k*G, so downstream variable-time labeled
+     * scan operations never depend on non-canonical limbs from secret Z. */
+    p521_fe_normalize(&ge->x);
+    p521_fe_normalize(&ge->y);
+    secp521r1_declassify(ctx, ge, sizeof(*ge));
+    return 1;
 }
 
 static int p521_sp_create_output_pubkey(const secp521r1_context *ctx, secp521r1_pubkey *output_pubkey, const unsigned char *shared_secret66, const secp521r1_pubkey *spend_pubkey, uint32_t k) {
@@ -122,7 +149,7 @@ static int p521_sp_create_output_pubkey(const secp521r1_context *ctx, secp521r1_
         p521_ge_clear(&output_ge);
         return 0;
     }
-    if (!p521_eckey_pubkey_tweak_add(&output_ge, &t_k_scalar)) {
+    if (!p521_sp_pubkey_tweak_add_ct(ctx, &output_ge, &t_k_scalar)) {
         p521_scalar_clear(&t_k_scalar);
         p521_ge_clear(&output_ge);
         return 0;
@@ -174,13 +201,21 @@ int secp521r1_silentpayments_sender_create_outputs(
     int ret, sum_is_zero;
 
     VERIFY_CHECK(ctx != NULL);
+    /* Zero every non-NULL output entry up front so documented zeroing on error
+     * also holds for the early illegal-argument returns below. */
+    if (generated_outputs != NULL) {
+        for (i = 0; i < n_recipients; i++) {
+            if (generated_outputs[i] != NULL) {
+                memset(generated_outputs[i], 0, sizeof(*generated_outputs[i]));
+            }
+        }
+    }
     ARG_CHECK(p521_ecmult_gen_context_is_built(&ctx->ecmult_gen_ctx));
     ARG_CHECK(generated_outputs != NULL);
     ARG_CHECK(recipients != NULL);
     ARG_CHECK(n_recipients > 0);
     for (i = 0; i < n_recipients; i++) {
         ARG_CHECK(generated_outputs[i] != NULL);
-        memset(generated_outputs[i], 0, sizeof(*generated_outputs[i]));
     }
     ARG_CHECK(outpoint_smallest36 != NULL);
     ARG_CHECK((n_seckeys > 0) || (n_keypairs > 0));
@@ -265,7 +300,7 @@ int secp521r1_silentpayments_sender_create_outputs(
                 p521_sp_clear_generated_outputs(generated_outputs, n_recipients);
                 return 0;
             }
-            p521_sp_create_shared_secret(shared_secret, &pk, &seckey_sum_scalar);
+            p521_sp_create_shared_secret(ctx, shared_secret, &pk, &seckey_sum_scalar);
             k = 0;
         }
         if (k >= SECP521R1_SILENTPAYMENTS_RECIPIENT_GROUP_LIMIT) {
@@ -328,7 +363,8 @@ int secp521r1_silentpayments_recipient_label_serialize(const secp521r1_context *
 
     VERIFY_CHECK(ctx != NULL);
     ARG_CHECK(out66 != NULL);
-    memset(out66, 0, 66);
+    /* 0x00^66 is a valid packed66 P-521 point (0, +sqrt(b)); fill failure with 0xFF. */
+    memset(out66, 0xff, 66);
     ARG_CHECK(label != NULL);
 
     if (!p521_sp_label_load(ctx, &ge, label)) {
@@ -601,7 +637,7 @@ int secp521r1_silentpayments_recipient_scan_outputs(
         return 0;
     }
 
-    p521_sp_create_shared_secret(shared_secret, &prevouts_pubkey_sum_ge, &scan_key_scalar);
+    p521_sp_create_shared_secret(ctx, shared_secret, &prevouts_pubkey_sum_ge, &scan_key_scalar);
     p521_scalar_clear(&scan_key_scalar);
 
     k_max = (n_tx_outputs < (size_t)SECP521R1_SILENTPAYMENTS_RECIPIENT_GROUP_LIMIT)
@@ -624,7 +660,7 @@ int secp521r1_silentpayments_recipient_scan_outputs(
             p521_sp_clear_found_outputs(found_outputs, k);
             return 0;
         }
-        if (!p521_eckey_pubkey_tweak_add(&unlabeled_output_ge, &t_k_scalar)) {
+        if (!p521_sp_pubkey_tweak_add_ct(ctx, &unlabeled_output_ge, &t_k_scalar)) {
             p521_sp_scan_iter_clear(&t_k_scalar, &unlabeled_output_pk, &unlabeled_output_ge,
                                     &unlabeled_output_negated_ge, &label_ge, label_candidates_gej);
             secp256k1_memclear_explicit(shared_secret, sizeof(shared_secret));
