@@ -1,6 +1,6 @@
 import json
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 import compare as c
 
@@ -46,6 +46,15 @@ class Compatibility(unittest.TestCase):
             for argv, expected in [(["compare"], 0), (["compare", "--strict"], 1)]:
                 with patch("sys.argv", argv):
                     self.assertEqual(c.main(), expected)
+
+    def test_p521_uses_the_matching_core_pin(self):
+        data = json.dumps([row("one")])
+        with patch.object(c, "download", return_value=data) as fetch, patch("builtins.print"), \
+                patch("sys.argv", ["compare", "--profile", "p521", "--strict"]):
+            self.assertEqual(c.main(), 0)
+        self.assertEqual(fetch.call_args_list, [call(c.P521_CORE), call(c.RUST)])
+        self.assertNotEqual(c.P521_CORE[0], c.CORE[0])
+        self.assertEqual(c.P521_CORE[1], c.RUST[1])
 
 
 if __name__ == "__main__":

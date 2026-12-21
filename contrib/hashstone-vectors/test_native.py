@@ -53,6 +53,27 @@ class TestReplay(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "fixtures changed"):
             native.check_inputs(self.core, self.rust)
 
+    def test_p521_requires_the_same_set_in_both_sources(self):
+        with self.assertRaisesRegex(ValueError, "identical case sets"):
+            native.check_inputs(self.core, self.rust, native.compare.P521_CORE)
+
+    def test_reports_actual_flags_separately_from_deployment_tags(self):
+        self.core["a"].update(requires=["P521"], flags="TAPROOT")
+        self.core["b"].update(requires=["P2MR", "P521"], flags="P2MR,P521")
+        log = self.rs_log.removesuffix(line("c", "accept"))
+        result = native.report(self.core, self.core, self.cpp_log, log, native.compare.P521_CORE)
+        self.assertEqual(result["core_revision"], "823292296d5f9aa67df697d483589313d7bb5458")
+        self.assertEqual(result["summary"]["rbitcoin_only_checked_separately"], 0)
+        first, second = result["results"]
+        self.assertFalse(first["p521_enabled"])
+        self.assertTrue(second["p521_enabled"])
+        self.assertEqual(second["requires"], ["P2MR", "P521"])
+
+    def test_profiles_have_distinct_source_archives(self):
+        profiles = native.compare.PROFILES.values()
+        self.assertEqual(set(profiles), set(native.CORE_ARCHIVES))
+        self.assertEqual(len(set(native.CORE_ARCHIVES.values())), len(profiles))
+
     def test_failed_native_assertion_prevents_report(self):
         with tempfile.TemporaryDirectory() as tmp:
             cmd = [sys.executable, "-c", "raise SystemExit(1)"]

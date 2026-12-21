@@ -12,8 +12,11 @@ from urllib.request import urlopen
 
 import compare
 
-# Digests of the two complete GitHub source archives used for this run.
-CORE_ARCHIVE = "2c899af9c69cdd6dd59909cf1becc70452d0b75aa88c32bb67beb822a7bba799"
+# Each Core fixture pin is paired with its complete GitHub source archive.
+CORE_ARCHIVES = {
+    compare.CORE: "2c899af9c69cdd6dd59909cf1becc70452d0b75aa88c32bb67beb822a7bba799",
+    compare.P521_CORE: "e57c83f29454a29c2e30118789f5fba65fb053dbf1b7c0f40a13ddaefb68d736",
+}
 RUST_ARCHIVE = "7914e066a9f162fd28871522eb30236d4770716eae22ff605b0e2417168d06fb"
 RUST_TEST = "script::pq_script_assets::pq_script_assets_match_core"
 CORE_TEST = "pq_script_assets_tests/pq_script_assets"
@@ -155,25 +158,31 @@ def observations(log, cases, implementation):
     return results
 
 
-def check_inputs(core, rust):
+def check_inputs(core, rust, core_source=compare.CORE):
     diff = compare.compare(core, rust)
     if diff["changed_fields"] or diff["missing_in_rbitcoin"]:
         raise ValueError("shared fixtures changed or missing")
+    if core_source == compare.P521_CORE and diff["extra_in_rbitcoin"]:
+        raise ValueError("P-521 fixtures must have identical case sets")
 
 
-def report(core, rust, core_log, rust_log):
-    check_inputs(core, rust)
+def report(core, rust, core_log, rust_log, core_source=compare.CORE):
+    check_inputs(core, rust, core_source)
     cpp = observations(core_log, core, "core")
     rs = observations(rust_log, rust, "rbitcoin")
     rows = []
     for name, case in core.items():
         row = {"case": name, "expected": "accept" if "success" in case else "reject",
                "core": cpp[name][0], "rbitcoin": rs[name][0]}
+        if core_source == compare.P521_CORE:
+            # Deployment metadata and the flags actually supplied can differ.
+            row["requires"] = case["requires"]
+            row["p521_enabled"] = "P521" in case["flags"].split(",")
         if "failure" in case:
             row.update(core_error=cpp[name][1], rbitcoin_error=rs[name][1])
         rows.append(row)
     return {
-        "core_revision": compare.CORE[0].split("/")[2],
+        "core_revision": core_source[0].split("/")[2],
         "rbitcoin_revision": compare.RUST[0].split("/")[2],
         "summary": {
             "shared": len(rows),
@@ -187,19 +196,23 @@ def report(core, rust, core_log, rust_log):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    compare.add_profile(parser)
     parser.add_argument("--archives", type=Path, help="use local pinned archives instead of downloading")
     parser.add_argument("--output", type=Path, default=Path("native-results.json"))
     parser.add_argument("--jobs", type=int, default=3)
     args = parser.parse_args()
     if args.jobs < 1:
         parser.error("--jobs must be positive")
+    source = compare.PROFILES[args.profile]
     with tempfile.TemporaryDirectory(prefix="vector-run-", dir=Path.cwd()) as tmp:
         work = Path(tmp)
-        cpp = unpack(work, compare.CORE, CORE_ARCHIVE, args.archives)
+        cpp = unpack(work, source, CORE_ARCHIVES[source], args.archives)
         rs = unpack(work, compare.RUST, RUST_ARCHIVE, args.archives)
-        core, rust = fixtures(cpp, compare.CORE), fixtures(rs, compare.RUST)
-        check_inputs(core, rust)
-        result = report(core, rust, core_test(work, cpp, args.jobs), rust_test(work, rs, args.jobs))
+        core, rust = fixtures(cpp, source), fixtures(rs, compare.RUST)
+        check_inputs(core, rust, source)
+        core_log = core_test(work, cpp, args.jobs)
+        rust_log = rust_test(work, rs, args.jobs)
+        result = report(core, rust, core_log, rust_log, source)
         args.output.write_text(json.dumps(result, indent=2) + "\n")
         print(json.dumps(result["summary"], indent=2))
 

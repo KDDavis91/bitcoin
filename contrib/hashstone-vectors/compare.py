@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare published CHECKSHRINCS fixtures. No node or script interpreter required."""
+"""Compare the published Core and rbitcoin script fixtures as JSON."""
 import argparse
 from collections import Counter
 import hashlib
@@ -15,6 +15,15 @@ CORE = ("bitcoin-hashcover/bitcoin/a1ccb975db4e16aa95f54bbc741a4b2460e0c4b8/"
 RUST = ("rbitcoin-org/rbitcoin/e3b2f3ed59581627aeadb33c5d6021864a67823a/"
         "crates/rbitcoin-consensus/tests/fixtures/pq_script_assets/pq_script_assets.json",
         "3c2ef72e854a3b143cd20dc30164f66fc66874d41b7077ee471286975eae2aaa")
+# The P-521 Core fork and rbitcoin publish byte-identical fixture files.
+P521_CORE = ("rbitcoin-org/bitcoin/823292296d5f9aa67df697d483589313d7bb5458/"
+             "src/test/data/pq_script_assets.json", RUST[1])
+PROFILES = {"hashcover": CORE, "p521": P521_CORE}
+
+
+def add_profile(parser):
+    parser.add_argument("--profile", choices=PROFILES, default="hashcover",
+                        help="Core reference implementation (default: hashcover)")
 
 
 def download(source):
@@ -74,13 +83,15 @@ def compare(core, rust):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--files", nargs=2, type=Path, metavar=("CORE", "RBITCOIN"))
+    inputs = parser.add_mutually_exclusive_group()
+    add_profile(inputs)
+    inputs.add_argument("--files", nargs=2, type=Path, metavar=("CORE", "RBITCOIN"))
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--strict", action="store_true", help="require identical case sets")
     args = parser.parse_args()
     try:
         data = ([p.read_bytes() for p in args.files] if args.files
-                else [download(s) for s in (CORE, RUST)])
+                else [download(s) for s in (PROFILES[args.profile], RUST)])
         report = compare(*(index(blob) for blob in data))
     except (ValueError, OSError) as exc:
         print(exc, file=sys.stderr)
