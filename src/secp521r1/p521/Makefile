@@ -3,6 +3,8 @@
 #   make                       build libsecp521r1.a, tests, and benchmarks
 #   make check                 run every test (core, verify, exhaustive, link, headers, exports)
 #   make check-ctime           run constant-time tests under Valgrind
+#   make check-timing          run Welch t-test statistical timing checks (9 secret ops)
+#   make check-coverage        run GCC gcov production line & branch coverage report
 #   make check-exhaustive-orders  run true EXHAUSTIVE_TEST_ORDER={7,17,61} builds
 #   make check-fuzz            run standalone ASan/UBSan fuzzer (4000 inputs)
 #   make bench                 run tests, then apples-to-apples benchmarks vs secp256k1
@@ -145,7 +147,7 @@ $(B)/fuzz_p521_libfuzzer: fuzz/fuzz_p521.c $(PRECOMPUTED_ECMULT_C) $(P521_DEPS) 
 	$(LIBFUZZER_CC) $(CFLAGS) -g -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer $(CPPFLAGS) $(WARN) $(DEFS) -DSECP521R1_STATIC $(P521INC) fuzz/fuzz_p521.c src/secp521r1.c $(PRECOMPUTED_ECMULT_C) src/precomputed_ecmult_gen.c -o $@
 
 fuzz-libfuzzer: $(B)/fuzz_p521_libfuzzer
-	UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 $(RUN_PREFIX)$(B)/fuzz_p521_libfuzzer -runs=5000 -max_len=256
+	UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 $(RUN_PREFIX)$(B)/fuzz_p521_libfuzzer -runs=5000 -max_len=512
 
 # ---- Benchmarks ------------------------------------------------------------
 
@@ -180,6 +182,22 @@ check: check-tests
 	python3 tools/check_headers.py --check-exports $(NM) $(B)/libsecp521r1.a
 	python3 tools/check_upstream_sync.py
 
+TIMING_SAMPLES ?= 2000
+$(B)/timing_samples: tools/timing_samples.c $(B)/libsecp521r1.a $(B)/.flags
+	$(CC) $(CFLAGS) $(CPPFLAGS) $(WARN) $(DEFS) -DSECP521R1_STATIC $(P521INC) tools/timing_samples.c $(B)/libsecp521r1.a $(LDFLAGS) -o $@
+
+check-timing: $(B)/timing_samples
+	python3 tools/check_timing.py run $(B)/timing_samples all --blinded --samples $(TIMING_SAMPLES)
+
+check-coverage: $(B)/.dir $(PRECOMPUTED_ECMULT_C)
+	rm -rf $(B)/cov && mkdir -p $(B)/cov
+	$(CC) -O0 -g --coverage $(CPPFLAGS) $(WARN) $(DEFS) $(P521INC) -c src/secp521r1.c -o $(B)/cov/secp521r1.o
+	$(CC) -O0 -g $(CPPFLAGS) $(WARN) $(DEFS) $(P521INC) -c $(PRECOMPUTED_ECMULT_C) -o $(B)/cov/precomputed_ecmult.o
+	$(CC) -O0 -g $(CPPFLAGS) $(WARN) $(DEFS) $(P521INC) -c src/precomputed_ecmult_gen.c -o $(B)/cov/precomputed_ecmult_gen.o
+	$(CC) -O0 -g --coverage $(CPPFLAGS) $(WARN) $(DEFS) -DSECP521R1_STATIC $(P521INC) src/test_verify.c $(B)/cov/secp521r1.o $(B)/cov/precomputed_ecmult.o $(B)/cov/precomputed_ecmult_gen.o $(LDFLAGS) -o $(B)/cov/test_verify
+	$(RUN_PREFIX)$(B)/cov/test_verify
+	python3 tools/check_coverage.py $(B)/cov/secp521r1.gcno
+
 bench: check-tests $(B)/verify_bench $(B)/fe_bench
 	$(RUN_PREFIX)$(B)/verify_bench
 	$(RUN_PREFIX)$(B)/fe_bench
@@ -187,4 +205,4 @@ bench: check-tests $(B)/verify_bench $(B)/fe_bench
 clean:
 	rm -rf $(B)
 
-.PHONY: all check check-tests check-ctime check-exhaustive-orders check-fuzz fuzz-libfuzzer bench precompute clean FORCE
+.PHONY: all check check-tests check-ctime check-exhaustive-orders check-fuzz fuzz-libfuzzer check-timing check-coverage bench precompute clean FORCE
